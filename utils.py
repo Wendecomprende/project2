@@ -33,7 +33,10 @@ def mask_to_rle(mask):
     pixels = np.concatenate([[0], pixels, [0]])  # pad with zeros to catch transitions
     runs = np.where(pixels[1:] != pixels[:-1])[0] + 1
     runs[1::2] = runs[1::2] - runs[::2]  # calculate run lengths
-    return ' '.join(str(x) for x in runs)
+    if len(runs) == 0:
+        return ' '.join(str(x) for x in runs)
+    else:
+        return " "
 
 
 def compute_iou(pred_mask, gt_mask, eps=1e-6):
