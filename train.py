@@ -5,28 +5,11 @@ import os
 from datetime import datetime
 
 import torch
+torch.utils.data import DataLoader
+from torch import optim
 
 from eth_mugs_dataset import ETHMugsDataset
 from utils import IMAGE_SIZE, compute_iou
-
-import argparse
-import os
-from datetime import datetime
-import matplotlib.pyplot as plt
-from tqdm import tqdm as tq
-import numpy as np
-from math import sqrt
-
-import torch
-from torch.utils.data import DataLoader
-from torch import optim
-
-from torchvision.models.segmentation import fcn_resnet50, deeplabv3_resnet50, deeplabv3_resnet101, deeplabv3_mobilenet_v3_large
-from torchvision.models.detection import fasterrcnn_resnet50_fpn
-
-from eth_mugs_dataset import ETHMugsDataset
-from utils import IMAGE_SIZE, seed_everything, dice_coeff, save_hyperparameters
-from loss_functions import DiceLossUNet, CombinedLoss
 
 
 def build_model():  # TODO: Add your model definition here
@@ -46,83 +29,88 @@ def train(
 
     # TODO: Set your own values for the hyperparameters
     num_epochs = 50
-    # lr = 1e-4
-    # train_batch_size = 8
-    # val_batch_size = 1
-    # ...
+    lr = 1e-4
+    train_batch_size = 8
+    val_batch_size = 1
+    
 
     print(f"[INFO]: Number of training epochs: {num_epochs}")
-    # print(f"[INFO]: Image scale: {image_scale}")
-    # print(f"[INFO]: Learning rate: {lr}")
-    # print(f"[INFO]: Training batch size: {train_batch_size}")
+    print(f"[INFO]: Image scale: {image_scale}")
+    print(f"[INFO]: Learning rate: {lr}")
+    print(f"[INFO]: Training batch size: {train_batch_size}")
 
     # Choose Device
     device = torch.device("cuda") if torch.cuda.is_available() else torch.device("cpu")
 
-    # TODO: Define your Dataset and DataLoader
-    # ETHMugsDataset 
     # Data loaders
-    # train_dataset = ...
-    # train_dataloader = ...
-    # val_dataset = ...
-    # val_dataloader = ...
+    train_dataset = ETHMugsDataset(root_dir=train_data_root, mode="train")
+    train_dataloader = DataLoader(train_dataset, train_batch_size, shuffle=True, num_workers=8, pin_memory=True)
+    val_dataset = ETHMugsDataset(root_dir=val_data_root, mode="val")
+    val_dataloader = DataLoader(val_dataset, val_batch_size, shuffle=False, pin_memory=True, num_workers=8)
 
-    # TODO: Define you own model
-    # model = build_model(...)
-    # model.to(device)
+    # Define model
+    model = torch.hub.load('mateuszbuda/brain-segmentation-pytorch', 'unet', in_channels=3, out_channels=1, init_features=32, pretrained=False)
+    model.to(device)
 
-    # TODO: Define Loss function
-    # criterion = ...
+    
+    # Define loss function
+    criterion = DiceLossUNet()
+    
+    # Define Optimizer
+    optimizer = optim.AdamW(model.parameters(), lr=lr, weight_decay=1e-4)
+    
 
-    # TODO: Define Optimizer
-    # optimizer = ...
+    # Define Learning rate scheduler if needed
+    scheduler =  torch.optim.lr_scheduler.ReduceLROnPlateau(optimizer, factor=0.3, patience=5, cooldown=2)
 
-    # TODO: Define Learning rate scheduler if needed
-    # lr_scheduler = ...
+    # Define scaler
+    scaler = torch.cuda.amp.GradScaler()
+    print("[INFO]: Model and data loaded successfully.")
+    
 
-    # TODO: Write the training loop!
+    # Training loop
     print("[INFO]: Starting training...")
     for epoch in range(num_epochs):
+        train_loss = 0.0
         model.train()
 
-        for image, gt_mask in train_dataloader:
+        bar = tq(train_dataloader, postfix={"train_loss": 0.0})
+        for image, gt_mask in bar:
             image = image.to(device)
             gt_mask = gt_mask.to(device)
 
             optimizer.zero_grad()
+            with torch.autocast(device_type=device.type, dtype=torch.float16):
+                output = model(image)
+                loss = criterion(output, gt_mask)
+            scaler.scale(loss).backward()
+            scaler.step(optimizer)
+            scaler.update()
 
-            # Forward pass
-            # output = model(image ...)
+            train_loss += loss.item()
 
-            # loss = criterion(output ...)
-
-            # Backward pass
-            loss.backward()
-            optimizer.step()
-            # lr_scheduler.step()
+        train_loss /= len(train_dataloader)
+        print(f"[INFO]: Epoch {epoch+1}/{num_epochs} | Train Loss: {train_loss:.4f}")
 
         # Save model
         torch.save(model.state_dict(), os.path.join(ckpt_dir, "last_epoch.pth"))
 
         if epoch % val_frequency == 0:
             model.eval()
-
             val_iou = 0.0
             with torch.no_grad():
                 for val_image, val_gt_mask in val_dataloader:
                     val_image = val_image.to(device)
                     val_gt_mask = val_gt_mask.to(device)
-
-                    # Forward pass
-                    # output = model(image ...)
-
-                    # val_iou += compute_iou(...)
-
+                    with torch.autocast(device_type=device.type, dtype=torch.float16):
+                        val_output = model(val_image)
+                    val_iou += compute_iou(val_output, val_gt_mask)
                 val_iou /= len(val_dataloader)
-
                 val_iou *= 100
+                print(f"[INFO]: Validation IoU: {val_iou:.2f}")
 
-                print(f"[INFO]: Validation IoU: {val_iou.item():.2f}")
+            # Optionally step the scheduler
+            scheduler.step(val_iou)
 
 
 if __name__ == "__main__":

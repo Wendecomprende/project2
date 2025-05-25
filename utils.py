@@ -1,11 +1,41 @@
 """Utility functions."""
 
 import numpy as np
-import pandas as pd
+import torch
+
+import random
+import os
+import math
+
 
 from PIL import Image
+from torch import Tensor, nn
+from torch.optim import Optimizer
+import torchvision
+
+import matplotlib.pyplot as plt
 
 IMAGE_SIZE = (252, 378)
+
+
+def dice_coeff(
+    pred: Tensor,
+    target: Tensor,
+    reduce_batch_first: bool = False,
+    epsilon: float = 1e-6,
+):
+    """Average of Dice coefficient for all batches, or for a single mask"""
+    assert pred.size() == target.size()
+    assert pred.dim() == 3 or not reduce_batch_first
+
+    sum_dim = (-1, -2) if pred.dim() == 2 or not reduce_batch_first else (-1, -2, -3)
+
+    inter = 2 * (pred * target).sum(dim=sum_dim)
+    sets_sum = pred.sum(dim=sum_dim) + target.sum(dim=sum_dim)
+    sets_sum = torch.where(sets_sum == 0, inter, sets_sum)
+
+    dice = (inter + epsilon) / (sets_sum + epsilon)
+    return dice.mean()
 
 
 def load_mask(mask_path):
@@ -24,21 +54,6 @@ def load_mask(mask_path):
     return mask
 
 
-def mask_to_rle(mask):
-    """
-    Convert a binary mask (2D numpy array) to RLE (column-major).
-    Returns a string of space-separated values.
-    """
-    pixels = mask.flatten(order='F')  # Fortran order (column-major)
-    pixels = np.concatenate([[0], pixels, [0]])  # pad with zeros to catch transitions
-    runs = np.where(pixels[1:] != pixels[:-1])[0] + 1
-    runs[1::2] = runs[1::2] - runs[::2]  # calculate run lengths
-    if len(runs) == 0:
-        return ' '.join(str(x) for x in runs)
-    else:
-        return " "
-
-
 def compute_iou(pred_mask, gt_mask, eps=1e-6):
     """Computes the IoU between two numpy arrays: pred_mask and gt_mask.
 
@@ -50,28 +65,46 @@ def compute_iou(pred_mask, gt_mask, eps=1e-6):
     Outputs:
         iou_score (float)
     """
-    intersection = (
-        (pred_mask & gt_mask).astype(float).sum()
-    )  # will be zero if gt=0 or pred=0
-    union = (pred_mask | gt_mask).astype(float).sum()  # will be zero if both are 0
-    iou = (intersection + eps) / (
-        union + eps
-    )  # we smooth our division by epsilon to avoid 0/0
-    iou_score = iou.mean()
-    return iou_score
+    intersection = (pred_mask & gt_mask).astype(float).sum()
+    union = (pred_mask | gt_mask).astype(float).sum()
+    iou = (intersection + eps) / (union + eps)
+    return iou
 
 
-def save_predictions(image_ids, pred_masks, save_path='submission.csv'):
-    '''
-    image_ids: list of image_ids [0000, 0001, ...]
-    pred_masks: binary 2D numpy array
-    '''
-    assert len(image_ids) == len(pred_masks)
-    predictions = {'ImageId': [], 'EncodedPixels': []}
-    for i in range(len(image_ids)):
-        mask = pred_masks[i]
-        mask_rle = mask_to_rle(mask)
-        predictions['ImageId'].append(image_ids[i])
-        predictions['EncodedPixels'].append(f'{mask_rle}')
+def preview_images(dataset):
+    """Preview images one at a time from the dataset."""
+    num_images = len(dataset)
 
-    pd.DataFrame(predictions).to_csv(save_path, index=False)
+    for i in range(num_images):
+        image, mask = dataset[i]
+        plt.figure(figsize=(5, 5))
+        plt.imshow(image.permute(1, 2, 0))
+        plt.axis('off')
+        plt.title(f"Image {i+1}")
+        plt.show()
+        plt.figure(figsize=(5, 5))
+        plt.imshow(mask.permute(1, 2, 0))
+        plt.axis('off')
+        plt.title(f"Mask {i+1}")
+        plt.show()
+
+def seed_everything(seed):
+    """Seed everything for reproducibility."""
+    random.seed(seed)
+    os.environ["PYTHONHASHSEED"] = str(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    torch.cuda.manual_seed(seed)
+    torch.backends.cudnn.deterministic = True
+    
+def debug_display(image, title="Image"):
+    plt.imshow(image, cmap="gray")
+    plt.title(title)
+    plt.show()
+
+import json
+
+def save_hyperparameters(ckpt_dir: str, hyperparams: dict):
+    """Save hyperparameters to a .json file."""
+    with open(os.path.join(ckpt_dir, "hyperparameters.json"), "w") as f:
+        json.dump(hyperparams, f, indent=4)
