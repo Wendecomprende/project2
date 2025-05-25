@@ -5,7 +5,7 @@ import os
 from datetime import datetime
 
 import torch
-torch.utils.data import DataLoader
+from torch.utils.data import DataLoader
 from torch import optim
 
 from eth_mugs_dataset import ETHMugsDataset
@@ -35,7 +35,7 @@ def train(
     
 
     print(f"[INFO]: Number of training epochs: {num_epochs}")
-    print(f"[INFO]: Image scale: {image_scale}")
+    #print(f"[INFO]: Image scale: {image_scale}")
     print(f"[INFO]: Learning rate: {lr}")
     print(f"[INFO]: Training batch size: {train_batch_size}")
 
@@ -136,10 +136,10 @@ if __name__ == "__main__":
     print("[INFO]: Model checkpoints will be saved to:", ckpt_dir)
 
     # Set data root
-    train_data_root = os.path.join(args.data_root, "my_training_data")
+    train_data_root = os.path.join(args.data_root, "training_data")
     print(f"[INFO]: Train data root: {train_data_root}")
 
     val_data_root = os.path.join(args.data_root, "my_validation_data")
     print(f"[INFO]: Validation data root: {val_data_root}")
 
-    train(ckpt_dir, train_data_root, val_data_root)
+    train(ckpt_dir, "datasets/training_data", "datasets/test_data")
