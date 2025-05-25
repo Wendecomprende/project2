@@ -28,11 +28,11 @@ def train(
 ):
     """Train function."""
     # Logging and validation settings
-    train_batch_size = 8
+    train_batch_size = 1
     test_batch_size = 1
 
     # Set your own values for the hyperparameters
-    num_epochs = 10
+    num_epochs = 1
     lr = 1e-4
 
     print(f"[INFO]: Number of training epochs: {num_epochs}")
