@@ -23,7 +23,12 @@ class ETHMugsDataset(Dataset):
             os.path.join(self.mask_dir, f"{name}_mask.png") for name in self.base_names
         ]
 
-        assert all(os.path.exists(p) for p in self.mask_paths), "Nicht alle Masken gefunden."
+        missing = [p for p in self.mask_paths if not os.path.exists(p)]
+        if missing:
+            print(f"[FEHLER] {len(missing)} Masken nicht gefunden:")
+            for m in missing:
+                print(" -", m)
+            raise FileNotFoundError("Einige erwartete Masken fehlen.")
 
         self.transform = T.Compose([
             T.Resize((256, 256)),
