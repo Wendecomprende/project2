@@ -136,10 +136,14 @@ if __name__ == "__main__":
     print("[INFO]: Model checkpoints will be saved to:", ckpt_dir)
 
     # Set data root
-    train_data_root = os.path.join(args.data_root, "training_data")
+    train_data_root = os.path.join(args.data_root, "train_data")
+    if not os.path.exists(train_data_root):
+        raise FileNotFoundError(f"Train data root {train_data_root} does not exist.")
     print(f"[INFO]: Train data root: {train_data_root}")
 
-    val_data_root = os.path.join(args.data_root, "my_validation_data")
+    val_data_root = os.path.join(args.data_root, "test_data")
+    if not os.path.exists(val_data_root):
+        raise FileNotFoundError(f"Validation data root {val_data_root} does not exist.")
     print(f"[INFO]: Validation data root: {val_data_root}")
 
-    train(ckpt_dir, "datasets/training_data", "datasets/test_data")
+    train(ckpt_dir, train_data_root, val_data_root)
