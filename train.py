@@ -71,17 +71,18 @@ def train(ckpt_dir: str, train_data_root: str):
     )
     train_dataset = Subset(full_dataset, train_indices)
     val_dataset = Subset(full_dataset, val_indices)
+    tests_dataset = ETHMugsDataset(root_dir=train_data_root, mode="test")
 
     train_dataloader = DataLoader(train_dataset, batch_size=train_batch_size, shuffle=True, num_workers=8, pin_memory=True)
     val_dataloader = DataLoader(val_dataset, batch_size=val_batch_size, shuffle=False, num_workers=8, pin_memory=True)
-
+    test_dataloader = DataLoader(tests_dataset, batch_size=1, shuffle=False, num_workers=8, pin_memory=True)
     model = UNet(in_channels=3, out_channels=1)
     model.to(device)
 
     criterion = torch.nn.BCEWithLogitsLoss()
     optimizer = optim.AdamW(model.parameters(), lr=lr, weight_decay=1e-4)
     scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(optimizer, factor=0.3, patience=5, cooldown=2)
-    scaler = torch.cuda.amp.GradScaler()
+    scaler = torch.amp.GradScaler()
 
     print("[INFO]: Model and data loaded successfully.")
     print("[INFO]: Starting training...")
@@ -93,16 +94,20 @@ def train(ckpt_dir: str, train_data_root: str):
         for i, (images, masks) in enumerate(train_dataloader):
             images, masks = images.to(device), masks.to(device)
             optimizer.zero_grad()
-            with torch.cuda.amp.autocast():
+            with torch.amp.autocast(device_type=device.type):
                 outputs = model(images)
                 loss = criterion(outputs, masks.float())
             scaler.scale(loss).backward()
             scaler.step(optimizer)
             scaler.update()
 
+            preds_bin = (torch.sigmoid(outputs) > 0.5).cpu().numpy().astype(int)
+            masks_bin = (masks.cpu().numpy() > 0.5).astype(int)
+
+
             # Compute IoU for this batch
-            preds = (torch.sigmoid(outputs) > 0.5).int()
-            iou = compute_iou(preds.cpu().numpy(), masks.cpu().numpy())
+            
+            iou = compute_iou(preds_bin, masks_bin)
             train_loss += loss.item()
             train_iou += iou
 
@@ -113,6 +118,11 @@ def train(ckpt_dir: str, train_data_root: str):
         avg_iou = train_iou / len(train_dataloader)
         print(f"[INFO] End of Epoch {epoch+1}: Avg Loss {avg_loss:.4f} Avg IoU {avg_iou:.4f}")
 
+        # Save model checkpoint
+        ckpt_path = os.path.join(ckpt_dir, f"epoch_{epoch+1}.pth")
+        torch.save(model.state_dict(), ckpt_path)
+        print(f"[INFO] Saved checkpoint: {ckpt_path}", flush=True)
+
         # Validation (periodically)
         if epoch % val_frequency == 0:
             model.eval()
@@ -120,7 +130,7 @@ def train(ckpt_dir: str, train_data_root: str):
             with torch.no_grad():
                 for val_images, val_masks in val_dataloader:
                     val_images, val_masks = val_images.to(device), val_masks.to(device)
-                    with torch.cuda.amp.autocast():
+                    with torch.amp.autocast(device_type=device.type):
                         val_outputs = model(val_images)
                     preds = (torch.sigmoid(val_outputs) > 0.5).int()
                     iou = compute_iou(preds.cpu().numpy(), val_masks.cpu().numpy())
