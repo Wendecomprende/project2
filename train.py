@@ -12,16 +12,33 @@ from tqdm import tqdm as tq
 
 from eth_mugs_dataset_cleaned import ETHMugsDataset
 from utils import IMAGE_SIZE, compute_iou
+from eth_mugs_dataset_cleaned import ETHMugsDataset
+import matplotlib.pyplot as plt
+import torch
 
+def check_pipline(ckpt_dir: str, train_data_root: str):
+    dataset = ETHMugsDataset(root_dir="./datasets/train_data", mode="train")
 
+    for i in range(5):
+        image, mask = dataset[i]
+        print(f"Sample {i}:")
+        print(f"  Image shape: {image.shape}, dtype: {image.dtype}, min: {image.min()}, max: {image.max()}")
+        print(f"  Mask shape: {mask.shape}, dtype: {mask.dtype}, unique values: {torch.unique(mask)}")
+        plt.subplot(1,2,1)
+        plt.imshow(image.permute(1,2,0).cpu())
+        plt.title("Image")
+        plt.subplot(1,2,2)
+        plt.imshow(mask.squeeze().cpu(), cmap="gray")
+        plt.title("Mask")
+        plt.show()
 
 def train(ckpt_dir: str, train_data_root: str):
     """Train function."""
     log_frequency = 10
-    val_batch_size = 1
-    val_frequency = 1
+    val_batch_size = 3
+    val_frequency = 5
 
-    num_epochs = 50
+    num_epochs = 20
     lr = 1e-4
     train_batch_size = 8
 
@@ -30,6 +47,9 @@ def train(ckpt_dir: str, train_data_root: str):
     print(f"[INFO]: Training batch size: {train_batch_size}")
 
     device = torch.device("cuda") if torch.cuda.is_available() else torch.device("cpu")
+    print(f"[INFO]: Using device: {device}")
+    if device.type == "cuda":
+        print(f"[INFO]: CUDA device name: {torch.cuda.get_device_name(0)}")
 
     # Lade gesamtes Dataset
     full_dataset = ETHMugsDataset(root_dir=train_data_root, mode="train")
@@ -88,15 +108,20 @@ def train(ckpt_dir: str, train_data_root: str):
                     val_gt_mask = val_gt_mask.to(device)
                     with torch.autocast(device_type=device.type, dtype=torch.float16):
                         val_output = model(val_image)
-                    val_iou += compute_iou(val_output, val_gt_mask)
+                    # Apply sigmoid and threshold
+                    pred_mask = (torch.sigmoid(val_output) > 0.5).int()
+                    gt_mask = (val_gt_mask > 0.5).int()
+                    # Remove batch and channel dimensions if present
+                    pred_mask_np = pred_mask.squeeze().cpu().numpy().astype(int)
+                    gt_mask_np = gt_mask.squeeze().cpu().numpy().astype(int)
+                    val_iou += compute_iou(pred_mask_np, gt_mask_np)
                 val_iou /= len(val_dataloader)
                 val_iou *= 100
                 print(f"[INFO]: Validation IoU: {val_iou:.2f}")
 
-            scheduler.step(val_iou)
-
 
 if __name__ == "__main__":
+    print(torch.cuda.is_available())
     parser = argparse.ArgumentParser(description="SML Project 2.")
     parser.add_argument(
         "-d",
@@ -111,6 +136,7 @@ if __name__ == "__main__":
     )
     args = parser.parse_args()
 
+
     now = datetime.now()
     dt_string = now.strftime("%Y-%m-%d-%H-%M-%S")
     ckpt_dir = os.path.join(args.ckpt_dir, dt_string)
@@ -121,5 +147,5 @@ if __name__ == "__main__":
     if not os.path.exists(train_data_root):
         raise FileNotFoundError(f"Train data root {train_data_root} does not exist.")
     print(f"[INFO]: Train data root: {train_data_root}")
-
+    check_pipline(ckpt_dir, train_data_root)
     train(ckpt_dir, train_data_root)
