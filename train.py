@@ -14,7 +14,18 @@ from eth_mugs_dataset_cleaned import ETHMugsDataset
 from utils import IMAGE_SIZE, compute_iou
 from eth_mugs_dataset_cleaned import ETHMugsDataset
 import matplotlib.pyplot as plt
-import torch
+
+import os
+from PIL import Image
+import numpy as np
+import pandas as pd
+
+from custom_unet import UNet
+
+def save_predictions(image_ids, pred_masks, save_path):
+    # For Kaggle: save a CSV with image ids and encoded masks or file names
+    df = pd.DataFrame({'id': image_ids, 'predicted': pred_masks})
+    df.to_csv(save_path, index=False)
 
 def check_pipline(ckpt_dir: str, train_data_root: str):
     dataset = ETHMugsDataset(root_dir="./datasets/train_data", mode="train")
@@ -38,8 +49,8 @@ def train(ckpt_dir: str, train_data_root: str):
     val_batch_size = 3
     val_frequency = 5
 
-    num_epochs = 20
-    lr = 1e-4
+    num_epochs = 10
+    lr = 0.001
     train_batch_size = 8
 
     print(f"[INFO]: Number of training epochs: {num_epochs}")
@@ -64,7 +75,7 @@ def train(ckpt_dir: str, train_data_root: str):
     train_dataloader = DataLoader(train_dataset, batch_size=train_batch_size, shuffle=True, num_workers=8, pin_memory=True)
     val_dataloader = DataLoader(val_dataset, batch_size=val_batch_size, shuffle=False, num_workers=8, pin_memory=True)
 
-    model = torch.hub.load('mateuszbuda/brain-segmentation-pytorch', 'unet', in_channels=3, out_channels=1, init_features=32, pretrained=False)
+    model = UNet(in_channels=3, out_channels=1)
     model.to(device)
 
     criterion = torch.nn.BCEWithLogitsLoss()
@@ -76,48 +87,63 @@ def train(ckpt_dir: str, train_data_root: str):
     print("[INFO]: Starting training...")
 
     for epoch in range(num_epochs):
-        train_loss = 0.0
         model.train()
-
-        bar = tq(train_dataloader, postfix={"train_loss": 0.0})
-        for image, gt_mask in bar:
-            image = image.to(device)
-            gt_mask = gt_mask.to(device)
-
+        train_loss = 0.0
+        train_iou = 0.0
+        for i, (images, masks) in enumerate(train_dataloader):
+            images, masks = images.to(device), masks.to(device)
             optimizer.zero_grad()
-            with torch.autocast(device_type=device.type, dtype=torch.float16):
-                output = model(image)
-                loss = criterion(output, gt_mask)
+            with torch.cuda.amp.autocast():
+                outputs = model(images)
+                loss = criterion(outputs, masks.float())
             scaler.scale(loss).backward()
             scaler.step(optimizer)
             scaler.update()
 
+            # Compute IoU for this batch
+            preds = (torch.sigmoid(outputs) > 0.5).int()
+            iou = compute_iou(preds.cpu().numpy(), masks.cpu().numpy())
             train_loss += loss.item()
+            train_iou += iou
 
-        train_loss /= len(train_dataloader)
-        print(f"[INFO]: Epoch {epoch+1}/{num_epochs} | Train Loss: {train_loss:.4f}")
+            if i % 10 == 0:
+                print(f"[INFO] Epoch {epoch+1} Batch {i} Loss {loss.item():.4f} IoU {iou:.4f}")
 
-        torch.save(model.state_dict(), os.path.join(ckpt_dir, "last_epoch.pth"))
+        avg_loss = train_loss / len(train_dataloader)
+        avg_iou = train_iou / len(train_dataloader)
+        print(f"[INFO] End of Epoch {epoch+1}: Avg Loss {avg_loss:.4f} Avg IoU {avg_iou:.4f}")
 
+        # Validation (periodically)
         if epoch % val_frequency == 0:
             model.eval()
             val_iou = 0.0
             with torch.no_grad():
-                for val_image, val_gt_mask in val_dataloader:
-                    val_image = val_image.to(device)
-                    val_gt_mask = val_gt_mask.to(device)
-                    with torch.autocast(device_type=device.type, dtype=torch.float16):
-                        val_output = model(val_image)
-                    # Apply sigmoid and threshold
-                    pred_mask = (torch.sigmoid(val_output) > 0.5).int()
-                    gt_mask = (val_gt_mask > 0.5).int()
-                    # Remove batch and channel dimensions if present
-                    pred_mask_np = pred_mask.squeeze().cpu().numpy().astype(int)
-                    gt_mask_np = gt_mask.squeeze().cpu().numpy().astype(int)
-                    val_iou += compute_iou(pred_mask_np, gt_mask_np)
-                val_iou /= len(val_dataloader)
-                val_iou *= 100
-                print(f"[INFO]: Validation IoU: {val_iou:.2f}")
+                for val_images, val_masks in val_dataloader:
+                    val_images, val_masks = val_images.to(device), val_masks.to(device)
+                    with torch.cuda.amp.autocast():
+                        val_outputs = model(val_images)
+                    preds = (torch.sigmoid(val_outputs) > 0.5).int()
+                    iou = compute_iou(preds.cpu().numpy(), val_masks.cpu().numpy())
+                    val_iou += iou
+            val_iou /= len(val_dataloader)
+            print(f"[INFO] Validation IoU: {val_iou:.4f}")
+
+    with torch.no_grad():
+        for i, (images, _) in enumerate(test_dataloader):  # test_dataloader should load test images
+            images = images.to(device)
+            outputs = model(images)
+            preds = (torch.sigmoid(outputs) > 0.5).squeeze().cpu().numpy().astype('uint8')
+            # Save mask as PNG
+            mask_img = Image.fromarray(preds * 255)
+            mask_path = os.path.join(out_dir, f"{i:04d}_mask.png")
+            mask_img.save(mask_path)
+            image_ids.append(f"{i:04d}")
+            pred_masks.append(mask_path)  # or encode mask as needed for Kaggle
+
+    # Save CSV for Kaggle
+    csv_path = os.path.join(out_dir, 'submission.csv')
+    save_predictions(image_ids, pred_masks, save_path=csv_path)
+    print(f"[INFO] Saved submission CSV: {csv_path}")
 
 
 if __name__ == "__main__":
@@ -147,5 +173,5 @@ if __name__ == "__main__":
     if not os.path.exists(train_data_root):
         raise FileNotFoundError(f"Train data root {train_data_root} does not exist.")
     print(f"[INFO]: Train data root: {train_data_root}")
-    check_pipline(ckpt_dir, train_data_root)
+    #check_pipline(ckpt_dir, train_data_root)
     train(ckpt_dir, train_data_root)
