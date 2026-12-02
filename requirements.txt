@@ -1,5 +1,8 @@
+torch>=2.3.0
+torchvision>=0.18.0
 numpy
 Pillow
-torch==2.0.0
-torchvision==0.15.1
+pandas
+scikit-learn
+matplotlib
 tqdm
