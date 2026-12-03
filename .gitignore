@@ -1,0 +1,32 @@
+# Python caches & build artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+
+# Virtual environments
+.venv/
+venv/
+
+# macOS / OS metadata
+.DS_Store
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Training outputs & checkpoints
+checkpoints/
+prediction/
+predictions/
+*.pth
+*.pt
+*.ckpt
+
+# SLURM cluster logs
+output_*.out
+error_*.err
+slurm-*.out
+
+# Debug artifacts
+problematic_tensors.json
